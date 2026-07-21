@@ -1,0 +1,11 @@
+{
+  "name": "com.juahn.v2.messaging",
+  "displayName": "Messaging",
+  "author": "armadimon",
+  "version": "0.1.0",
+  "unity": "6000.0",
+  "license": "MIT",
+  "type": "library",
+  "description": "JuahnFrameworkV2 typed pub/sub message broker with safe publishing and weak-reference subscriber cleanup. Standalone, no dependencies.",
+  "dependencies": {}
+}
