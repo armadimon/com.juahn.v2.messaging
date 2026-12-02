@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using UnityEngine;
 
 namespace Juahn.V2.Services
@@ -10,9 +11,9 @@ namespace Juahn.V2.Services
     {
         private const int MaxPublishDepth = 10;
 
-        // Subscriber -> action. The subscriber key is held as a weak reference so that broker
-        // registration alone does not keep dead subscribers alive.
-        private readonly Dictionary<object, Entry> _subscriptions = new Dictionary<object, Entry>();
+        // The table keeps the bound delegate alive only as long as its owner is reachable.
+        private ConditionalWeakTable<object, Action<T>> _actions = new ConditionalWeakTable<object, Action<T>>();
+        private readonly List<WeakReference<object>> _owners = new List<WeakReference<object>>();
 
         private int _publishDepth;
         private bool _isPublishing;
@@ -26,33 +27,22 @@ namespace Juahn.V2.Services
                 return;
             }
 
-            CleanupDeadSubscribers();
-
-            if (_subscriptions.Count == 0)
-            {
-                return;
-            }
-
+            if (_publishDepth == 0) _owners.RemoveAll(owner => !owner.TryGetTarget(out _));
+            bool wasPublishing = _isPublishing;
             _publishDepth++;
             _isPublishing = true;
-
             try
             {
-                foreach (var entry in _subscriptions.Values)
+                foreach (var owner in _owners)
                 {
-                    if (entry.TryGetAction(out var action))
-                    {
+                    if (owner.TryGetTarget(out var target) && _actions.TryGetValue(target, out var action))
                         action(message);
-                    }
                 }
             }
             finally
             {
+                _isPublishing = wasPublishing;
                 _publishDepth--;
-                if (_publishDepth == 0)
-                {
-                    _isPublishing = false;
-                }
             }
         }
 
@@ -65,27 +55,20 @@ namespace Juahn.V2.Services
                 return;
             }
 
-            CleanupDeadSubscribers();
+            if (_publishDepth == 0) _owners.RemoveAll(owner => !owner.TryGetTarget(out _));
+            if (_owners.Count == 0) return;
 
-            if (_subscriptions.Count == 0)
+            var snapshot = new List<Action<T>>(_owners.Count);
+            foreach (var owner in _owners)
             {
-                return;
+                if (owner.TryGetTarget(out var target) && _actions.TryGetValue(target, out var action))
+                    snapshot.Add(action);
             }
 
             _publishDepth++;
-
             try
             {
-                var snapshot = new Entry[_subscriptions.Count];
-                _subscriptions.Values.CopyTo(snapshot, 0);
-
-                for (var i = 0; i < snapshot.Length; i++)
-                {
-                    if (snapshot[i].TryGetAction(out var action))
-                    {
-                        action(message);
-                    }
-                }
+                foreach (var action in snapshot) action(message);
             }
             finally
             {
@@ -117,18 +100,13 @@ namespace Juahn.V2.Services
                     $"Use {nameof(PublishSafe)} instead of {nameof(Publish)} when subscribers change during publishing.");
             }
 
-            _subscriptions[subscriber] = new Entry(subscriber, action);
+            if (!_actions.Remove(subscriber)) _owners.Add(new WeakReference<object>(subscriber));
+            _actions.Add(subscriber, action);
         }
 
         /// <inheritdoc />
         public void Unsubscribe(object? subscriber = null)
         {
-            if (subscriber == null)
-            {
-                _subscriptions.Clear();
-                return;
-            }
-
             if (_isPublishing)
             {
                 throw new InvalidOperationException(
@@ -136,35 +114,14 @@ namespace Juahn.V2.Services
                     $"Use {nameof(PublishSafe)} instead of {nameof(Publish)} when subscribers change during publishing.");
             }
 
-            _subscriptions.Remove(subscriber);
-        }
-
-        private void CleanupDeadSubscribers()
-        {
-            if (_subscriptions.Count == 0)
+            if (subscriber == null)
             {
-                return;
+                _owners.Clear();
+                _actions = new ConditionalWeakTable<object, Action<T>>();
             }
-
-            List<object>? dead = null;
-
-            foreach (var pair in _subscriptions)
+            else if (_actions.Remove(subscriber))
             {
-                if (!pair.Value.IsAlive)
-                {
-                    dead ??= new List<object>();
-                    dead.Add(pair.Key);
-                }
-            }
-
-            if (dead == null)
-            {
-                return;
-            }
-
-            for (var i = 0; i < dead.Count; i++)
-            {
-                _subscriptions.Remove(dead[i]);
+                _owners.RemoveAll(owner => !owner.TryGetTarget(out var target) || ReferenceEquals(target, subscriber));
             }
         }
 
@@ -173,35 +130,6 @@ namespace Juahn.V2.Services
             Debug.LogError(
                 $"[MessageBroker] {method} depth exceeded ({MaxPublishDepth}): {typeof(T).Name} " +
                 "- circular message chain detected. Breaking recursion.");
-        }
-
-        /// <summary>
-        /// Holds an action plus a weak reference to its owner so dead subscribers can be pruned.
-        /// </summary>
-        private readonly struct Entry
-        {
-            private readonly WeakReference _subscriber;
-            private readonly Action<T> _action;
-
-            public Entry(object subscriber, Action<T> action)
-            {
-                _subscriber = new WeakReference(subscriber);
-                _action = action;
-            }
-
-            public bool IsAlive => _subscriber.IsAlive;
-
-            public bool TryGetAction(out Action<T> action)
-            {
-                if (_subscriber.IsAlive)
-                {
-                    action = _action;
-                    return true;
-                }
-
-                action = null!;
-                return false;
-            }
         }
     }
 }

@@ -1,0 +1,13 @@
+{
+  "name": "juahn.v2.Messaging.Tests",
+  "references": [
+    "juahn.v2.Messaging"
+  ],
+  "optionalUnityReferences": [
+    "TestAssemblies"
+  ],
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ],
+  "autoReferenced": false
+}
